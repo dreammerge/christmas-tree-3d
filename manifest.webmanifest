@@ -1,0 +1,26 @@
+{
+  "name": "3D 粒子圣诞树 · 拍立得相册",
+  "short_name": "3D 圣诞树",
+  "description": "零外链依赖的 3D 交互粒子圣诞树：四款节日主题、拍立得明信片、Web Audio 音乐盒与摄像头手势。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#03080e",
+  "theme_color": "#07141d",
+  "icons": [
+    {
+      "src": "./assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

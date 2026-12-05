@@ -1,0 +1,360 @@
+import { MEDIAPIPE_CDN_BASES } from './config.js';
+import { state } from './state.js';
+
+function loadScriptWithTimeout(url, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      s.remove();
+      reject(new Error('Script load timeout: ' + url));
+    }, timeoutMs);
+
+    s.src = url;
+    s.crossOrigin = 'anonymous';
+    s.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    s.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      s.remove();
+      reject(new Error('Script load failed: ' + url));
+    };
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureMediaPipeHands() {
+  if (typeof window.Hands === 'function') {
+    return MEDIAPIPE_CDN_BASES[0];
+  }
+  for (const base of MEDIAPIPE_CDN_BASES) {
+    try {
+      await loadScriptWithTimeout(base + 'hands.js', 9000);
+      if (typeof window.Hands === 'function') {
+        return base;
+      }
+    } catch {
+      // Try next configured CDN mirror
+    }
+  }
+  throw new Error('MEDIAPIPE_UNAVAILABLE');
+}
+
+function classifyGesture(lm, prevGesture) {
+  const wrist = lm[0];
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const indexOpen = dist(lm[8], wrist) > dist(lm[6], wrist) * 1.12;
+  const middleOpen = dist(lm[12], wrist) > dist(lm[10], wrist) * 1.12;
+  const ringOpen = dist(lm[16], wrist) > dist(lm[14], wrist) * 1.12;
+  const pinkyOpen = dist(lm[20], wrist) > dist(lm[18], wrist) * 1.12;
+  const thumbOpen = dist(lm[4], lm[17]) > dist(lm[2], lm[17]) * 1.08;
+
+  // 🤏 捏合判定：以「指尖距离 / 掌尺寸」归一化，避免手掌远近影响
+  // - 迟滞：进入用严格阈值 0.44，已捏住时放宽到 0.62，防止抖动松手
+  // - 兼容两种习惯：其他手指伸直（OK 式）或蜷缩（抓取式）都能识别
+  const palmSize = Math.max(0.001, dist(wrist, lm[9]));
+  const pinchDist = dist(lm[4], lm[8]);
+  const wasPinch = prevGesture === 'pinch';
+  const pinchThreshold = wasPinch ? 0.62 : 0.44;
+  const otherFingersOpen = middleOpen || ringOpen || pinkyOpen;
+  if (pinchDist < palmSize * pinchThreshold && (pinchDist < palmSize * 0.3 || otherFingersOpen || wasPinch)) {
+    return 'pinch';
+  }
+
+  const openCount = [thumbOpen, indexOpen, middleOpen, ringOpen, pinkyOpen].filter(Boolean).length;
+  if (openCount >= 4) return 'open';
+  // ✌️ 剪刀手：食指与中指伸直，无名指与小指收拢
+  if (indexOpen && middleOpen && !ringOpen && !pinkyOpen) return 'peace';
+  if (openCount <= 1 && !indexOpen) return 'fist';
+  if (indexOpen && !middleOpen && !ringOpen && !pinkyOpen) return 'point';
+  return 'other';
+}
+
+export function createGestureController({
+  camBox,
+  camToggleBtn,
+  camVideo,
+  camOverlay,
+  snowflakeIcon,
+  setMode,
+  zoomOutCard,
+  zoomByHand,
+  triggerFirework,
+  grabMoveBy,
+  grabRelease,
+  updateGalleryCounter,
+  updateStatus,
+  showToast,
+}) {
+  let mediaStream = null;
+  let handsInstance = null;
+  let camLoopId = null;
+  let isStarting = false;
+  // 捏合丢失帧计数：连续多帧未识别到 pinch 才真正松手，避免抖动导致「抓了就掉」
+  let pinchLostFrames = 0;
+  const PINCH_RELEASE_FRAMES = 8;
+
+  // 分级防抖（参考 #8）：不同动作需要连续保持的帧数不同。
+  // 模式切换这类"重"动作要稳定确认，切照片/放烟花这类轻量动作走快通道。
+  const HOLD_FRAMES = { open: 6, fist: 6, peace: 3, pinch: 2 };
+
+  // 手势推理连续失败计数：偶发单帧不打扰用户，连续失败才提示降级
+  let consecutiveErrors = 0;
+  const ERROR_LIMIT = 30;
+
+  function drawHandOverlay(landmarks, gesture) {
+    const ctx = camOverlay.getContext('2d');
+    camOverlay.width = camOverlay.clientWidth || 128;
+    camOverlay.height = camOverlay.clientHeight || 96;
+    const w = camOverlay.width;
+    const h = camOverlay.height;
+    ctx.clearRect(0, 0, w, h);
+    if (!landmarks) return;
+
+    // 拇指尖(4)与食指尖(8)连线：绿色=识别为捏合，黄色=尚未捏合
+    const t = landmarks[4];
+    const i = landmarks[8];
+    ctx.strokeStyle = gesture === 'pinch' ? '#4ade80' : 'rgba(253,230,138,0.6)';
+    ctx.lineWidth = gesture === 'pinch' ? 3 : 1.5;
+    ctx.beginPath();
+    ctx.moveTo((1 - t.x) * w, t.y * h);
+    ctx.lineTo((1 - i.x) * w, i.y * h);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fde68a';
+    for (let k = 0; k < landmarks.length; k++) {
+      ctx.beginPath();
+      ctx.arc((1 - landmarks[k].x) * w, landmarks[k].y * h, k === 8 || k === 4 ? 3.5 : 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 当前识别到的手势，便于直观调试
+    ctx.fillStyle = gesture === 'pinch' ? '#4ade80' : '#ffffff';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText(gesture === 'pinch' ? 'PINCH ✓' : gesture || '', 4, 13);
+  }
+
+  function onHandResults(results) {
+    const multi = results && results.multiHandLandmarks;
+    if (!multi || !multi.length) {
+      drawHandOverlay(null, null);
+      state.lastHandX = null;
+      state.lastHandY = null;
+      state.lastPinchX = null;
+      state.lastPinchY = null;
+      state.gestureHoldFrames = 0;
+      state.lastDetectedGesture = 'none';
+      // 手离开视野视为松手，同时允许剪刀手再次触发
+      state.peaceFireworkFired = false;
+      pinchLostFrames++;
+      if (pinchLostFrames >= 3) grabRelease();
+      return;
+    }
+    const lm = multi[0];
+    const gesture = classifyGesture(lm, state.lastDetectedGesture);
+    drawHandOverlay(lm, gesture);
+    const palmX = 1 - lm[9].x;
+
+    // 捏合丢失帧管理：只要仍识别为 pinch 就清零，累计到阈值才松手
+    if (gesture === 'pinch') pinchLostFrames = 0;
+    else if (state.grabbedCardIndex >= 0) {
+      pinchLostFrames++;
+      if (pinchLostFrames >= PINCH_RELEASE_FRAMES) {
+        grabRelease();
+        pinchLostFrames = 0;
+      }
+    }
+
+    if (gesture === state.lastDetectedGesture) state.gestureHoldFrames++;
+    else {
+      // 手势类型切换时清空追踪点，避免不同手势间的坐标跳变被误判为位移
+      // 注意：不在切换瞬间释放捏合，交给上面的丢失帧计数延迟处理
+      state.peaceFireworkFired = false;
+      state.lastDetectedGesture = gesture;
+      state.gestureHoldFrames = 1;
+      state.lastHandX = null;
+      state.lastHandY = null;
+      state.lastPinchX = null;
+      state.lastPinchY = null;
+    }
+
+    if (gesture === 'open') {
+      if (state.gestureHoldFrames >= HOLD_FRAMES.open && state.mode !== 'exploded') {
+        setMode('exploded', '状态: ✋ 五指张开', '魔法已开启 · 左右挥手翻页');
+      }
+      if (state.lastHandX !== null && state.mode === 'exploded') {
+        const dx = palmX - state.lastHandX;
+        if (Math.abs(dx) > 0.012) {
+          if (state.zoomedCardIndex >= 0) zoomOutCard();
+          state.carouselIndex -= dx * 6.5;
+          state.flippedCardIndex = -1;
+          updateGalleryCounter();
+          updateStatus('状态: 👋 挥手翻页', '左右摆动切换拍立得照片', true);
+        }
+      }
+      state.lastHandX = palmX;
+    } else if (gesture === 'fist') {
+      if (state.gestureHoldFrames >= HOLD_FRAMES.fist && state.mode !== 'tree') {
+        setMode('tree', '状态: ✊ 握拳', '正在还原圣诞树...');
+      }
+      state.lastHandX = null;
+    } else if (gesture === 'point') {
+      // 单指（食指）独立动作：纵向移动缩放照片，横向移动仍可拨动旋转
+      const tipX = 1 - lm[8].x;
+      const tipY = lm[8].y; // MediaPipe 坐标 y 向下增大：向上移动 dy<0
+      if (state.lastHandX !== null && state.lastHandY !== null) {
+        const dy = tipY - state.lastHandY;
+        if (Math.abs(dy) > 0.006) {
+          zoomByHand(dy); // 向上放大 / 向下缩小
+        } else {
+          const dx = tipX - state.lastHandX;
+          if (Math.abs(dx) > 0.006) {
+            state.pokeVelocity += dx * 0.42;
+            if (state.zoomedCardIndex < 0) {
+              updateStatus('状态: ☝️ 单指拨动', '拨动圣诞树加速旋转 · 上下移动缩放照片', true);
+            }
+          }
+        }
+      }
+      state.lastHandX = tipX;
+      state.lastHandY = tipY;
+    } else if (gesture === 'peace') {
+      // ✌️ 剪刀手：走快通道，保持 3 帧后放一轮烟花，松开再比可连放
+      if (state.gestureHoldFrames >= HOLD_FRAMES.peace && !state.peaceFireworkFired) {
+        state.peaceFireworkFired = true;
+        triggerFirework();
+        updateStatus('状态: ✌️ 胜利烟花', '剪刀手放烟花 · 松开再比可连放', true);
+      }
+      state.lastHandX = null;
+      state.lastHandY = null;
+    } else if (gesture === 'pinch') {
+      // 🤏 捏合：走快通道（2 帧）起手锁定居中卡片，之后指尖位移逐帧驱动卡片跟随。
+      // 起手确认只需 2 帧，避免用户捏一下要等半拍；但拖动一旦开始就实时响应。
+      const pinchX = 1 - lm[8].x;
+      const pinchY = lm[8].y;
+      if (state.grabbedCardIndex < 0 && state.gestureHoldFrames >= HOLD_FRAMES.pinch) grabMoveBy(0, 0);
+      if (state.lastPinchX !== null && state.lastPinchY !== null) {
+        const dx = pinchX - state.lastPinchX;
+        const dy = pinchY - state.lastPinchY;
+        if (Math.abs(dx) > 0.004 || Math.abs(dy) > 0.004) {
+          grabMoveBy(dx, dy);
+        }
+      }
+      state.lastPinchX = pinchX;
+      state.lastPinchY = pinchY;
+      state.lastHandX = null;
+      state.lastHandY = null;
+    } else {
+      state.lastHandX = null;
+      state.lastHandY = null;
+    }
+  }
+
+  function stopCamera() {
+    state.cameraActive = false;
+    isStarting = false;
+    if (camLoopId) {
+      cancelAnimationFrame(camLoopId);
+      camLoopId = null;
+    }
+    if (mediaStream) {
+      mediaStream.getTracks().forEach((t) => t.stop());
+      mediaStream = null;
+    }
+    camVideo.srcObject = null;
+    camVideo.style.display = 'none';
+    camOverlay.style.display = 'none';
+    snowflakeIcon.style.display = 'block';
+    camBox.classList.remove('active');
+    camToggleBtn.textContent = 'OPEN';
+  }
+
+  async function startCamera() {
+    if (isStarting) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('当前环境无法调用摄像头，可用鼠标或底部按钮体验全部特效');
+      return;
+    }
+    isStarting = true;
+    camToggleBtn.textContent = 'LOADING...';
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 320, height: 240, facingMode: 'user' },
+        audio: false,
+      });
+      camVideo.srcObject = mediaStream;
+      await camVideo.play();
+
+      const cdnBase = await ensureMediaPipeHands();
+      if (!handsInstance && typeof window.Hands === 'function') {
+        handsInstance = new window.Hands({ locateFile: (file) => cdnBase + file });
+        // 捏合依赖两根指尖的精确距离，用 full 模型提升关键点精度（lite 模型在 320x240 下指尖抖动明显）
+        handsInstance.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.65, minTrackingConfidence: 0.6 });
+        handsInstance.onResults(onHandResults);
+      }
+
+      state.cameraActive = true;
+      isStarting = false;
+      camBox.classList.add('active');
+      snowflakeIcon.style.display = 'none';
+      camVideo.style.display = 'block';
+      camOverlay.style.display = 'block';
+      camToggleBtn.textContent = 'CLOSE';
+      updateStatus('状态: 摄像头已开启', '拇指+食指捏合抓卡片 · 小窗绿线=已识别 ✨', false);
+
+      let busy = false;
+      const processFrame = async () => {
+        // 先把下一帧排进队列：即使这一帧的推理抛错（视频未就绪、GPU 上下文丢失、
+        // ROI 异常），循环也绝不中断。参考 #4/#8 同类项目的韧性设计。
+        // stopCamera() 会 cancelAnimationFrame 这个 id，关闭摄像头后循环自然停止。
+        if (!state.cameraActive) return;
+        try {
+          if (handsInstance && !busy && camVideo.readyState >= 2) {
+            busy = true;
+            try {
+              await handsInstance.send({ image: camVideo });
+              consecutiveErrors = 0;
+            } catch (err) {
+              consecutiveErrors++;
+              if (consecutiveErrors === ERROR_LIMIT) {
+                // 偶发单帧失败很正常，连续 30 帧失败才值得提示降级
+                updateStatus('状态: ⚠️ 手势推理异常', '鼠标与底部按钮仍可正常使用', true);
+              }
+            } finally {
+              busy = false;
+            }
+          }
+        } finally {
+          camLoopId = requestAnimationFrame(processFrame);
+        }
+      };
+      camLoopId = requestAnimationFrame(processFrame);
+    } catch (err) {
+      stopCamera();
+      if (err && err.message === 'MEDIAPIPE_UNAVAILABLE') {
+        showToast('手势识别模型加载超时（请检查网络），可直接用鼠标和底部按钮体验', 3600);
+      } else {
+        showToast('未获取摄像头权限，可直接用鼠标拖拽或底部按钮体验 ✨', 3200);
+      }
+    }
+  }
+
+  function toggleCamera() {
+    if (state.cameraActive) stopCamera();
+    else startCamera();
+  }
+
+  camBox.addEventListener('click', toggleCamera);
+  camToggleBtn.addEventListener('click', toggleCamera);
+  window.addEventListener('beforeunload', stopCamera);
+
+  return { startCamera, stopCamera };
+}

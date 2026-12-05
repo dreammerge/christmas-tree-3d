@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="description" content="Zero-build interactive 3D particle Christmas tree & tactile Polaroid postcard gallery with Three.js, Web Audio music box, and optional hand gestures." />
+  <meta name="theme-color" content="#07141d" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="3D 圣诞树" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./assets/icons/icon-180.png" />
+  <meta property="og:title" content="SimpleMkt · 3D 粒子圣诞树与拍立得明信片相册" />
+  <meta property="og:description" content="零首屏外链依赖的 3D 交互粒子圣诞树：4 款节日主题、拍立得明信片 180° 翻转、Web Audio 实时编曲与可选手势交互。" />
+  <title>SimpleMkt · 3D 粒子圣诞树与拍立得明信片相册</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2307141d'/%3E%3Cpolygon points='32,8 14,48 50,48' fill='%2316a34a'/%3E%3Crect x='28' y='48' width='8' height='8' fill='%2392400e'/%3E%3Ccircle cx='32' cy='10' r='5' fill='%23fde047'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles/main.css" />
+  <script src="./vendor/three.min.js"></script>
+  <script src="./vendor/workbuddy-cloud.js"></script>
+</head>
+<body data-theme="classic">
+  <div class="bg-photo-layer" id="bg-warm"></div>
+  <div class="bg-photo-layer" id="bg-aurora"></div>
+  <div class="bg-radial-scrim"></div>
+  <div id="scene-container"></div>
+  <canvas id="stardust-canvas"></canvas>
+  <div class="festive-vignette"></div>
+
+  <!-- Festive Entry Screen -->
+  <div class="entry-screen" id="entry-screen">
+    <a
+      class="entry-brand-crest"
+      id="entry-brand-crest"
+      href="https://simplemkt.cn/zh/lab/christmas-tree-3d/"
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="SimpleMkt Lab · 在线体验"
+    >
+      <img
+        class="brand-wordmark"
+        src="./assets/brand/simplemkt-wordmark-reverse.png"
+        width="2048"
+        height="567"
+        alt="SimpleMkt"
+        decoding="async"
+      />
+    </a>
+    <div class="entry-card">
+      <div class="entry-kicker" id="entry-kicker">✦ WINTER WONDERLAND ✦</div>
+      <h2 class="entry-title">Merry Christmas</h2>
+      <p class="entry-desc" id="entry-desc">
+        雪夜松枝、温暖木屋与 12 张冬日拍立得明信片已就绪<br />
+        轻点下方，点亮四款 3D 魔法圣诞树（支持随时换上你的本地照片）
+      </p>
+      <button class="entry-btn" id="btn-enter-magic" type="button">🎄 开启圣诞魔法</button>
+    </div>
+  </div>
+
+  <!-- Header Title + Multi-Theme Switcher + Brand Wordmark -->
+  <div class="title-wrap">
+    <h1 class="title-text" id="title-text">Merry Christmas</h1>
+    <div class="theme-bar" id="theme-bar" role="tablist" aria-label="圣诞树主题切换">
+      <button class="theme-pill active" data-theme="classic" type="button">🎄 经典翡翠</button>
+      <button class="theme-pill" data-theme="aurora" type="button">❄️ 冰雪极光</button>
+      <button class="theme-pill" data-theme="candy" type="button">🍬 糖果乐园</button>
+      <button class="theme-pill" data-theme="cyber" type="button">🌌 赛博霓虹</button>
+    </div>
+    <a
+      class="brand-stage-crest"
+      id="brand-stage-crest"
+      href="https://simplemkt.cn/zh/lab/christmas-tree-3d/"
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="SimpleMkt Lab · 在线体验"
+    >
+      <img
+        class="brand-wordmark"
+        src="./assets/brand/simplemkt-wordmark-reverse.png"
+        width="2048"
+        height="567"
+        alt="SimpleMkt"
+        decoding="async"
+      />
+    </a>
+  </div>
+
+  <!-- Top-left Status HUD -->
+  <div class="status-hud" id="status-hud">
+    <div class="status-row">
+      <span class="status-dot" id="status-dot"></span>
+      <span id="status-label">状态: 圣诞魔法已就绪</span>
+    </div>
+    <div class="status-sub" id="status-sub">悬停卡片微倾 · 点击展开拍立得</div>
+  </div>
+
+  <!-- Compact Festive Music Player Pill -->
+  <div class="music-pill" id="music-pill">
+    <button class="music-mini-btn" id="btn-track-next" type="button" title="切换内置圣诞曲目">⏭</button>
+    <span class="music-track-name" id="music-track-name">🔔 铃儿响叮当 Pop</span>
+    <button class="music-mini-btn" id="btn-upload-audio" type="button" title="导入本地 MP3/WAV 歌曲（仅本地播放）">🎧 选歌</button>
+  </div>
+  <input id="audio-input" type="file" accept="audio/*" />
+
+  <!-- Top-right Camera / Snowflake Widget -->
+  <div class="cam-widget">
+    <div class="cam-box" id="cam-box" title="开启或关闭摄像头手势识别（仅浏览器本地运行）">
+      <svg class="snowflake-icon" id="snowflake-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="12" y1="2" x2="12" y2="22" />
+        <line x1="2" y1="12" x2="22" y2="12" />
+        <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
+        <line x1="19.07" y1="4.93" x2="4.93" y2="19.07" />
+        <polyline points="9 4 12 7 15 4" />
+        <polyline points="9 20 12 17 15 20" />
+        <polyline points="4 9 7 12 4 15" />
+        <polyline points="20 9 17 12 20 15" />
+      </svg>
+      <video id="cam-video" playsinline muted></video>
+      <canvas id="cam-overlay"></canvas>
+    </div>
+    <button class="cam-toggle-btn" id="cam-toggle-btn" type="button">OPEN</button>
+  </div>
+
+  <!-- Gallery Context Bar -->
+  <div class="gallery-pill" id="gallery-pill">
+    <span id="gallery-counter">1 / 12 · Alpine Cabin</span>
+    <button class="gallery-flip-btn" id="btn-flip-card" type="button">✉️ 翻转明信片背面</button>
+    <button class="gallery-flip-btn" id="btn-quick-replace" type="button" title="快速替换当前居中这张照片">📷 换这张</button>
+  </div>
+
+  <!-- Bottom Interactive Dock -->
+  <div class="controls-dock">
+    <button class="dock-btn primary" id="btn-mode" type="button">✨ 五指炸裂</button>
+    <button class="dock-btn icon-only" id="btn-prev" type="button" title="上一张照片">◀</button>
+    <button class="dock-btn icon-only" id="btn-next" type="button" title="下一张照片">▶</button>
+    <span class="dock-sep"></span>
+    <button class="dock-btn" id="btn-firework" type="button">🎇 放烟花</button>
+    <button class="dock-btn" id="btn-upload" type="button">📷 换照片</button>
+    <button class="dock-btn" id="btn-sfx" type="button">🔔 音效开</button>
+    <button class="dock-btn" id="btn-music" type="button">🎵 音乐</button>
+    <button class="dock-btn" id="btn-cloud" type="button">☁️ 云同步</button>
+    <button class="dock-btn" id="btn-save" type="button" title="导出当前画面为高清 PNG">🖼️ 保存</button>
+    <button class="dock-btn" id="btn-reset" type="button">🎄 复位</button>
+    <button class="dock-btn icon-only" id="btn-guide" type="button" title="手势与交互指南">?</button>
+  </div>
+  <input id="photo-input" type="file" accept="image/*" multiple />
+  <input id="single-photo-input" type="file" accept="image/*" />
+
+  <!-- Global Drag & Drop Overlay -->
+  <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <div class="drop-overlay-icon">📷</div>
+      <div class="drop-overlay-title">松开即可装入拍立得相册</div>
+      <div class="drop-overlay-sub">支持单张或批量拖入 · 照片仅保存在当前浏览器，不上传服务器</div>
+    </div>
+  </div>
+
+  <!-- Visual Photo Album Manager Drawer -->
+  <div class="modal-backdrop album-backdrop" id="album-drawer" role="dialog" aria-modal="true" aria-labelledby="album-modal-title">
+    <div class="album-card">
+      <div class="album-header">
+        <div>
+          <h2 class="album-title" id="album-modal-title">📷 我的拍立得相册</h2>
+          <p class="album-status" id="album-status">支持批量导入、单张换图、改寄语，或直接把照片拖进页面</p>
+        </div>
+        <button class="modal-close" id="album-close" type="button" aria-label="关闭相册面板">&times;</button>
+      </div>
+      <div class="album-toolbar">
+        <div class="album-toolbar-actions">
+          <button class="dock-btn primary" id="btn-album-batch" type="button">➕ 批量导入照片</button>
+          <button class="dock-btn" id="btn-album-reset" type="button">↺ 恢复默认示例照</button>
+        </div>
+        <span class="album-tip">小技巧：拖入图片到网页任意处或 Cmd/Ctrl+V 粘贴也能秒换</span>
+      </div>
+      <div class="album-grid" id="album-grid"></div>
+    </div>
+  </div>
+
+  <!-- Bottom Marquee -->
+  <div class="marquee-wrap">
+    <div class="marquee-track" id="marquee-track"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <!-- Gesture Guide Modal -->
+  <div class="modal-backdrop" id="guide-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span class="modal-title">🎄 3D 圣诞树 · 交互与隐私说明</span>
+        <button class="modal-close" id="guide-close" type="button">&times;</button>
+      </div>
+      <ul class="guide-list">
+        <li class="guide-item">
+          <span class="guide-emoji">🖼️</span>
+          <div class="guide-desc">
+            <strong>棉质拍立得 · 单击放大 &amp; 明信片翻转</strong>
+            <p>内置 12 张冬日圣诞胶片风格示例照；展开照片墙后<span style="color:#fde68a">单击任意照片即可放大特写，再次单击缩小还原</span>；点「翻转明信片背面」或按回车可 3D 翻看节日寄语。</p>
+          </div>
+        </li>
+        <li class="guide-item">
+          <span class="guide-emoji">✨</span>
+          <div class="guide-desc">
+            <strong>磁吸微倾 &amp; 魔法星尘拖尾</strong>
+            <p>移动鼠标自带星尘光尾；悬停任意拍立得会触发 3D 磁吸微倾与流光高光；支持鼠标拖拽、滚轮缩放、方向键翻页，Esc 退出照片放大。<span style="color:#fde68a">手机上：单指拖动旋转/翻页、双指捏合缩放、点按照片放大缩小；底部控制栏可左右滑动。</span></p>
+          </div>
+        </li>
+        <li class="guide-item">
+          <span class="guide-emoji">✋</span>
+          <div class="guide-desc">
+            <strong>摄像头手势识别（右上角 OPEN）</strong>
+            <p>五指张开炸裂展开照片墙，左右挥手翻页，握拳还原圣诞树。<span style="color:#fde68a">只伸食指：上下移动连续放大/缩小照片，左右移动拨动加速旋转；比 ✌️ 剪刀手放烟花；捏住拇指与食指可隔空抓住照片拖动，慢松弹回、快甩切页。</span>摄像头画面仅在本地推理，不上传任何服务器。</p>
+          </div>
+        </li>
+        <li class="guide-item">
+          <span class="guide-emoji">📷</span>
+          <div class="guide-desc">
+            <strong>本地换图与选歌（纯前端运行）</strong>
+            <p>点击「换照片」或左上角「选歌」可即时加载本机图片与音频，全部文件仅在当前浏览器内存中读取，不会上传。</p>
+          </div>
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Cloud Sync Modal -->
+  <div class="modal-backdrop" id="cloud-modal" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title">
+    <div class="modal-card cloud-card">
+      <div class="modal-header">
+        <span class="modal-title" id="cloud-modal-title">☁️ 相册云同步 · AI 寄语</span>
+        <button class="modal-close" id="cloud-close" type="button" aria-label="关闭云同步面板">&times;</button>
+      </div>
+
+      <div id="cloud-auth-view">
+        <p class="cloud-lead">登录后即可跨设备同步你的拍立得相册。照片只保存在你自己的云空间，其他人无法查看。</p>
+        <div class="cloud-field">
+          <input id="cloud-phone" class="cloud-input" type="tel" inputmode="numeric" maxlength="11" placeholder="手机号（11 位）" autocomplete="tel" />
+          <button id="cloud-send-code" class="dock-btn" type="button">获取验证码</button>
+        </div>
+        <div class="cloud-field">
+          <input id="cloud-code" class="cloud-input" type="text" inputmode="numeric" maxlength="6" placeholder="短信验证码" autocomplete="one-time-code" />
+          <button id="cloud-login" class="dock-btn primary" type="button">登录</button>
+        </div>
+        <p id="cloud-msg" class="cloud-msg">未登录：相册仍可在本机正常使用。</p>
+      </div>
+
+      <div id="cloud-signed-view" hidden>
+        <p id="cloud-user" class="cloud-lead">已登录</p>
+        <div class="cloud-actions">
+          <button id="cloud-upload" class="dock-btn primary" type="button">⬆️ 上传相册到云</button>
+          <button id="cloud-download" class="dock-btn" type="button">⬇️ 从云恢复</button>
+          <button id="cloud-logout" class="dock-btn" type="button">退出登录</button>
+        </div>
+        <div class="cloud-ai-box">
+          <p class="cloud-ai-title">✨ AI 写节日寄语</p>
+          <div class="cloud-field">
+            <input id="cloud-wish-topic" class="cloud-input" type="text" maxlength="40" placeholder="照片主题，如：雪夜小屋" />
+            <button id="cloud-ai-wish" class="dock-btn" type="button">生成</button>
+          </div>
+          <p id="cloud-ai-result" class="cloud-msg">生成的寄语可直接填入相册中任意一张明信片背面。</p>
+          <button id="cloud-apply-wish" class="dock-btn" type="button" hidden>应用到当前照片</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
