@@ -161,6 +161,8 @@ export function createTreeScene(container) {
   const treeBaseColors = new Float32Array(TREE_PARTICLE_COUNT * 3);
   const treePhases = new Float32Array(TREE_PARTICLE_COUNT);
   const treeColorSeed = new Float32Array(TREE_PARTICLE_COUNT);
+  // 每颗粒子的散开延迟：让「散作星尘」逐点错峰发生
+  const treeDelays = new Float32Array(TREE_PARTICLE_COUNT);
 
   for (let i = 0; i < TREE_PARTICLE_COUNT; i++) {
     const t = Math.pow(Math.random(), 0.78);
@@ -187,6 +189,7 @@ export function createTreeScene(container) {
     treeExplodePos[i * 3 + 2] = explodeR * Math.sin(phi) * Math.sin(theta) - 2.5;
 
     treePhases[i] = Math.random() * Math.PI * 2;
+    treeDelays[i] = Math.random();
     treeColorSeed[i] = Math.random();
   }
 
@@ -199,6 +202,7 @@ export function createTreeScene(container) {
   treeGeo.setAttribute('aColor', new THREE.BufferAttribute(treeBaseColors, 3));
   // 兼容 CPU 回退路径：保留一份可写的 color attribute
   treeGeo.setAttribute('color', new THREE.BufferAttribute(treeColors, 3));
+  treeGeo.setAttribute('aDelay', new THREE.BufferAttribute(treeDelays, 1));
 
   // ?shader=off 可强制回退到旧的 CPU 逐帧计算（排障用）
   const shaderOff = new URLSearchParams(window.location.search).get('shader') === 'off';
@@ -217,6 +221,7 @@ export function createTreeScene(container) {
     attribute vec3 aBase;
     attribute vec3 aExplode;
     attribute float aPhase;
+    attribute float aDelay;
     attribute vec3 aColor;
     uniform float uMorph;
     uniform float uTime;
@@ -226,14 +231,22 @@ export function createTreeScene(container) {
     uniform float uScale;
     varying vec3 vColor;
     void main() {
-      vec3 p = mix(aBase, aExplode, uMorph);
+      // 逐点错峰：每颗粒子按自己的延迟推进，散开时像星尘而不是整体平移
+      float m = smoothstep(aDelay * 0.5, aDelay * 0.5 + 0.45, uMorph);
+      vec3 p = mix(aBase, aExplode, m);
       // 与旧 CPU 版一致的旋涡：绕 Y 轴旋转，幅度随 morph 先增后减
       float rx = p.x * uSwirlCos - p.z * uSwirlSin;
       float rz = p.x * uSwirlSin + p.z * uSwirlCos;
       p.x = rx; p.z = rz;
+      // 散开后缓慢漂浮：聚拢态几乎不动
+      float drift = 0.03 + m * 0.72;
+      p.x += sin(uTime * 0.55 + aPhase * 6.283) * drift;
+      p.y += cos(uTime * 0.47 + aPhase * 5.113) * drift * 0.82;
+      p.z += sin(uTime * 0.41 + aPhase * 4.271) * drift;
       vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
       gl_Position = projectionMatrix * mvPosition;
-      gl_PointSize = uSize * (uScale / max(0.001, -mvPosition.z));
+      // 散成星尘时颗粒略微放大，远看更像星尘而不是稀疏噪点
+      gl_PointSize = uSize * (1.0 + m * 0.5) * (uScale / max(0.001, -mvPosition.z));
       float twinkle = 0.72 + 0.36 * sin(uTime * 3.1 + aPhase);
       vColor = min(vec3(1.0), aColor * twinkle);
     }
@@ -1161,16 +1174,25 @@ export function createTreeScene(container) {
       const colArr = treeGeo.attributes.color.array;
       const cosS = Math.cos(swirlAngle);
       const sinS = Math.sin(swirlAngle);
+      const smoothstep = (e0, e1, x) => {
+        const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+        return t * t * (3 - 2 * t);
+      };
       for (let i = 0; i < TREE_PARTICLE_COUNT; i++) {
         const i3 = i * 3;
-        let x = treeBasePos[i3] + (treeExplodePos[i3] - treeBasePos[i3]) * ef;
-        let y = treeBasePos[i3 + 1] + (treeExplodePos[i3 + 1] - treeBasePos[i3 + 1]) * ef;
-        let z = treeBasePos[i3 + 2] + (treeExplodePos[i3 + 2] - treeBasePos[i3 + 2]) * ef;
+        const m = smoothstep(treeDelays[i] * 0.5, treeDelays[i] * 0.5 + 0.45, ef);
+        let x = treeBasePos[i3] + (treeExplodePos[i3] - treeBasePos[i3]) * m;
+        let y = treeBasePos[i3 + 1] + (treeExplodePos[i3 + 1] - treeBasePos[i3 + 1]) * m;
+        let z = treeBasePos[i3 + 2] + (treeExplodePos[i3 + 2] - treeBasePos[i3 + 2]) * m;
         if (swirlAngle > 0.001) {
           const rx = x * cosS - z * sinS;
           z = x * sinS + z * cosS;
           x = rx;
         }
+        const drift = 0.03 + m * 0.72;
+        x += Math.sin(elapsed * 0.55 + treePhases[i] * 6.283) * drift;
+        y += Math.cos(elapsed * 0.47 + treePhases[i] * 5.113) * drift * 0.82;
+        z += Math.sin(elapsed * 0.41 + treePhases[i] * 4.271) * drift;
         posArr[i3] = x;
         posArr[i3 + 1] = y;
         posArr[i3 + 2] = z;

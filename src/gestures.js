@@ -63,9 +63,14 @@ function classifyGesture(lm, prevGesture) {
   const palmSize = Math.max(0.001, dist(wrist, lm[9]));
   const pinchDist = dist(lm[4], lm[8]);
   const wasPinch = prevGesture === 'pinch';
-  const pinchThreshold = wasPinch ? 0.62 : 0.44;
+  const pinchThreshold = wasPinch ? 0.62 : 0.48;
   const otherFingersOpen = middleOpen || ringOpen || pinkyOpen;
-  if (pinchDist < palmSize * pinchThreshold && (pinchDist < palmSize * 0.3 || otherFingersOpen || wasPinch)) {
+  // 食指至少部分伸出（PIP 比 MCP 离手腕更远）：区分「捏合」与「握拳」
+  const indexPartiallyExtended = dist(lm[6], wrist) > dist(lm[5], wrist) * 1.06;
+  // 修复：起手捏合时不再强制要求其他手指伸直或指尖几乎重合。
+  // 只要拇指-食指指尖距离够近、且食指不是完全蜷缩（握拳），就识别为 pinch。
+  // 这样「抓取式」捏合（其他手指自然蜷缩）也能一次识别成功。
+  if (pinchDist < palmSize * pinchThreshold && (indexPartiallyExtended || otherFingersOpen || wasPinch)) {
     return 'pinch';
   }
 
@@ -84,6 +89,9 @@ export function createGestureController({
   camVideo,
   camOverlay,
   snowflakeIcon,
+  gestureBubble,
+  gestureBubbleEmoji,
+  gestureBubbleLabel,
   setMode,
   zoomOutCard,
   zoomByHand,
@@ -109,6 +117,29 @@ export function createGestureController({
   // 手势推理连续失败计数：偶发单帧不打扰用户，连续失败才提示降级
   let consecutiveErrors = 0;
   const ERROR_LIMIT = 30;
+
+  // 手势 → 气泡文案映射（3D 场景内的漂浮反馈）
+  const GESTURE_BUBBLE = {
+    open: { emoji: '✋', label: '五指张开 · 展开照片墙' },
+    fist: { emoji: '✊', label: '握拳 · 还原圣诞树' },
+    point: { emoji: '☝️', label: '单指 · 上下缩放照片' },
+    peace: { emoji: '✌️', label: '剪刀手 · 放烟花' },
+    pinch: { emoji: '🤏', label: '捏合中 · 抓住照片' },
+    other: { emoji: '🖐', label: '调整手势中' },
+  };
+
+  function updateGestureBubble(gesture) {
+    if (!gestureBubble) return;
+    if (!gesture || gesture === 'none') {
+      gestureBubble.classList.remove('visible', 'pinching');
+      return;
+    }
+    const info = GESTURE_BUBBLE[gesture] || GESTURE_BUBBLE.other;
+    if (gestureBubbleEmoji) gestureBubbleEmoji.textContent = info.emoji;
+    if (gestureBubbleLabel) gestureBubbleLabel.textContent = info.label;
+    gestureBubble.classList.add('visible');
+    gestureBubble.classList.toggle('pinching', gesture === 'pinch');
+  }
 
   function drawHandOverlay(landmarks, gesture) {
     const ctx = camOverlay.getContext('2d');
@@ -146,6 +177,7 @@ export function createGestureController({
     const multi = results && results.multiHandLandmarks;
     if (!multi || !multi.length) {
       drawHandOverlay(null, null);
+      updateGestureBubble(null);
       state.lastHandX = null;
       state.lastHandY = null;
       state.lastPinchX = null;
@@ -161,6 +193,7 @@ export function createGestureController({
     const lm = multi[0];
     const gesture = classifyGesture(lm, state.lastDetectedGesture);
     drawHandOverlay(lm, gesture);
+    updateGestureBubble(gesture);
     const palmX = 1 - lm[9].x;
 
     // 捏合丢失帧管理：只要仍识别为 pinch 就清零，累计到阈值才松手
@@ -273,78 +306,125 @@ export function createGestureController({
     camVideo.style.display = 'none';
     camOverlay.style.display = 'none';
     snowflakeIcon.style.display = 'block';
+    updateGestureBubble(null);
     camBox.classList.remove('active');
     camToggleBtn.textContent = 'OPEN';
   }
 
+  function describeCameraError(err) {
+    if (location.protocol === 'file:') {
+      return '本地文件方式（file://）无法授权摄像头，请改用 https 网址打开后再点 OPEN';
+    }
+    const name = (err && err.name) || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+      return '摄像头权限被拒绝：请在地址栏的锁/摄像头图标里改为「允许」，然后刷新重试';
+    }
+    if (name === 'NotFoundError' || name === 'OverconstrainedError' || name === 'DevicesNotFoundError') {
+      return '没有找到可用的摄像头设备';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return '摄像头被其他应用占用，请先关闭相机/视频通话类应用再试';
+    }
+    return '摄像头开启失败（' + ((err && (err.message || err.name)) || '未知错误') + '）';
+  }
+
   async function startCamera() {
     if (isStarting) return;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showToast('当前环境无法调用摄像头，可用鼠标或底部按钮体验全部特效');
+
+    // file:// 与 http:// 下浏览器一律拒绝 getUserMedia，先给出明确原因
+    if (location.protocol === 'file:') {
+      showToast(describeCameraError({ name: 'NotAllowedError' }), 4600);
       return;
     }
+    if (!window.isSecureContext) {
+      showToast('当前是 http:// 地址，浏览器只允许在 HTTPS 下调用摄像头；请改用 https 网址', 4600);
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('当前浏览器不支持摄像头调用，可用鼠标或底部按钮体验全部特效');
+      return;
+    }
+
     isStarting = true;
     camToggleBtn.textContent = 'LOADING...';
+
+    // 先开预览：模型加载失败也保留画面，便于区分「权限问题」还是「网络问题」
     try {
       mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 320, height: 240, facingMode: 'user' },
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
         audio: false,
       });
       camVideo.srcObject = mediaStream;
       await camVideo.play();
+    } catch (err) {
+      isStarting = false;
+      stopCamera();
+      showToast(describeCameraError(err), 4600);
+      return;
+    }
 
+    state.cameraActive = true;
+    isStarting = false;
+    camBox.classList.add('active');
+    snowflakeIcon.style.display = 'none';
+    camVideo.style.display = 'block';
+    camOverlay.style.display = 'block';
+    camToggleBtn.textContent = 'CLOSE';
+    updateStatus('状态: 摄像头已开启', '正在加载手势识别模型…', false);
+
+    // 再按需加载 MediaPipe（国内镜像优先）；失败只降级，不关摄像头
+    let handsReady = false;
+    try {
       const cdnBase = await ensureMediaPipeHands();
       if (!handsInstance && typeof window.Hands === 'function') {
         handsInstance = new window.Hands({ locateFile: (file) => cdnBase + file });
-        // 捏合依赖两根指尖的精确距离，用 full 模型提升关键点精度（lite 模型在 320x240 下指尖抖动明显）
+        // 捏合依赖两根指尖的精确距离，用 full 模型提升关键点精度（lite 模型在低分辨率下指尖抖动明显）
         handsInstance.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.65, minTrackingConfidence: 0.6 });
         handsInstance.onResults(onHandResults);
-      }
-
-      state.cameraActive = true;
-      isStarting = false;
-      camBox.classList.add('active');
-      snowflakeIcon.style.display = 'none';
-      camVideo.style.display = 'block';
-      camOverlay.style.display = 'block';
-      camToggleBtn.textContent = 'CLOSE';
-      updateStatus('状态: 摄像头已开启', '拇指+食指捏合抓卡片 · 小窗绿线=已识别 ✨', false);
-
-      let busy = false;
-      const processFrame = async () => {
-        // 先把下一帧排进队列：即使这一帧的推理抛错（视频未就绪、GPU 上下文丢失、
-        // ROI 异常），循环也绝不中断。参考 #4/#8 同类项目的韧性设计。
-        // stopCamera() 会 cancelAnimationFrame 这个 id，关闭摄像头后循环自然停止。
-        if (!state.cameraActive) return;
-        try {
-          if (handsInstance && !busy && camVideo.readyState >= 2) {
-            busy = true;
-            try {
-              await handsInstance.send({ image: camVideo });
-              consecutiveErrors = 0;
-            } catch (err) {
-              consecutiveErrors++;
-              if (consecutiveErrors === ERROR_LIMIT) {
-                // 偶发单帧失败很正常，连续 30 帧失败才值得提示降级
-                updateStatus('状态: ⚠️ 手势推理异常', '鼠标与底部按钮仍可正常使用', true);
-              }
-            } finally {
-              busy = false;
-            }
-          }
-        } finally {
-          camLoopId = requestAnimationFrame(processFrame);
+        if (typeof handsInstance.initialize === 'function') {
+          await Promise.race([
+            handsInstance.initialize(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('MODEL_TIMEOUT')), 20000)),
+          ]);
         }
-      };
-      camLoopId = requestAnimationFrame(processFrame);
-    } catch (err) {
-      stopCamera();
-      if (err && err.message === 'MEDIAPIPE_UNAVAILABLE') {
-        showToast('手势识别模型加载超时（请检查网络），可直接用鼠标和底部按钮体验', 3600);
-      } else {
-        showToast('未获取摄像头权限，可直接用鼠标拖拽或底部按钮体验 ✨', 3200);
+        handsReady = true;
       }
+    } catch (err) {
+      handsReady = false;
     }
+
+    if (handsReady) {
+      updateStatus('状态: 摄像头已开启', '拇指+食指捏合抓卡片 · 小窗绿线=已识别 ✨', false);
+    } else {
+      updateStatus('状态: 摄像头已开启', '画面正常，但手势模型没加载成功', false);
+      showToast('摄像头已打开，手势模型加载失败（网络原因）：可继续用屏幕按钮操作', 4200);
+    }
+
+    let busy = false;
+    const processFrame = async () => {
+      // 先把下一帧排进队列：即使这一帧的推理抛错（视频未就绪、GPU 上下文丢失、
+      // ROI 异常），循环也绝不中断。stopCamera() 会 cancelAnimationFrame 这个 id。
+      if (!state.cameraActive) return;
+      try {
+        if (handsReady && handsInstance && !busy && camVideo.readyState >= 2) {
+          busy = true;
+          try {
+            await handsInstance.send({ image: camVideo });
+            consecutiveErrors = 0;
+          } catch (err) {
+            consecutiveErrors++;
+            if (consecutiveErrors === ERROR_LIMIT) {
+              updateStatus('状态: ⚠️ 手势推理异常', '鼠标与底部按钮仍可正常使用', true);
+            }
+          } finally {
+            busy = false;
+          }
+        }
+      } finally {
+        camLoopId = requestAnimationFrame(processFrame);
+      }
+    };
+    camLoopId = requestAnimationFrame(processFrame);
   }
 
   function toggleCamera() {

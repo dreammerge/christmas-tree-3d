@@ -193,6 +193,9 @@ export const CHRISTMAS_TRACKS = [
  * Deployers in mainland China can prepend their own self-hosted mirror here.
  */
 export const MEDIAPIPE_CDN_BASES = [
-  'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/',
+  // 国内网络下 jsDelivr 常年不可达，npm 镜像放最前；海外 CDN 兜底
+  'https://registry.npmmirror.com/@mediapipe/hands/0.4.1675469240/files/',
+  'https://cdn.npmmirror.com/packages/@mediapipe/hands/0.4.1675469240/files/',
   'https://unpkg.com/@mediapipe/hands@0.4.1675469240/',
+  'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/',
 ];

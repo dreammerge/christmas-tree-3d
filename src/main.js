@@ -32,6 +32,9 @@ const camToggleBtn = document.getElementById('cam-toggle-btn');
 const camVideo = document.getElementById('cam-video');
 const camOverlay = document.getElementById('cam-overlay');
 const snowflakeIcon = document.getElementById('snowflake-icon');
+const gestureBubble = document.getElementById('gesture-bubble');
+const gestureBubbleEmoji = document.getElementById('gesture-bubble-emoji');
+const gestureBubbleLabel = document.getElementById('gesture-bubble-label');
 const galleryPill = document.getElementById('gallery-pill');
 const galleryCounter = document.getElementById('gallery-counter');
 const btnFlipCard = document.getElementById('btn-flip-card');
@@ -40,6 +43,7 @@ const btnMode = document.getElementById('btn-mode');
 const btnPrev = document.getElementById('btn-prev');
 const btnNext = document.getElementById('btn-next');
 const btnFirework = document.getElementById('btn-firework');
+const btnDust = document.getElementById('btn-dust');
 const btnUpload = document.getElementById('btn-upload');
 const btnSfx = document.getElementById('btn-sfx');
 const btnMusic = document.getElementById('btn-music');
@@ -187,17 +191,21 @@ galleryEditor.init();
 const cloudPanel = createCloudPanel({ galleryEditor, showToast });
 
 // Mode & Carousel Controls
-function setMode(newMode, reasonLabel, reasonSub) {
+function setMode(newMode, reasonLabel, reasonSub, silent) {
+  // 收起 / 复位时若正处于星尘态，一并聚拢
+  if (newMode !== 'exploded' && state.dustTarget > 0.5) setDust(false, true);
   const changed = state.mode !== newMode;
   state.mode = newMode;
   if (newMode === 'exploded') {
+    // 散开照片墙时收起星尘
+    if (state.dustTarget > 0.5) setDust(false, true);
     state.targetExplode = 1;
     btnMode.textContent = '✊ 握拳收起';
     btnMode.classList.add('active');
     galleryPill.classList.add('visible');
     polaroidMgr.updateGalleryCounter();
-    if (changed) audio.playSfx('explode');
-    updateStatus(reasonLabel || '状态: ✋ 五指张开', reasonSub || '单击照片放大特写 · 按钮翻面', true);
+    if (changed && !silent) audio.playSfx('explode');
+    if (!silent) updateStatus(reasonLabel || '状态: ✋ 五指张开', reasonSub || '单击照片放大特写 · 按钮翻面', true);
   } else {
     state.targetExplode = 0;
     state.flippedCardIndex = -1;
@@ -213,8 +221,8 @@ function setMode(newMode, reasonLabel, reasonSub) {
     btnMode.textContent = '✨ 五指炸裂';
     btnMode.classList.remove('active');
     galleryPill.classList.remove('visible');
-    if (changed) audio.playSfx('gather');
-    updateStatus(reasonLabel || '状态: ✊ 握拳收起', reasonSub || '悬停卡片微倾 · 拖拽丝滑旋转', false);
+    if (changed && !silent) audio.playSfx('gather');
+    if (!silent) updateStatus(reasonLabel || '状态: ✊ 握拳收起', reasonSub || '悬停卡片微倾 · 拖拽丝滑旋转', false);
   }
 }
 
@@ -377,6 +385,9 @@ createGestureController({
   camVideo,
   camOverlay,
   snowflakeIcon,
+  gestureBubble,
+  gestureBubbleEmoji,
+  gestureBubbleLabel,
   setMode,
   zoomOutCard,
   zoomByHand,
@@ -567,11 +578,29 @@ container.addEventListener(
   { passive: false }
 );
 
+// 星尘形态：散成缓慢漂浮的粒子云，再聚回圣诞树
+function setDust(on, silent) {
+  state.dustTarget = on ? 1 : 0;
+  if (!btnDust) return;
+  btnDust.classList.toggle('active', !!on);
+  btnDust.textContent = on ? '🌲 聚拢' : '✨ 星尘';
+  if (silent) return;
+  if (on) {
+    if (state.mode === 'exploded') setMode('tree', '', '', true);
+    updateStatus('状态: ✨ 散作星尘', '再点一次「聚拢」把星星收回来', true);
+    audio.playSfx('explode');
+  } else {
+    updateStatus('状态: 🎄 星尘聚拢', '圣诞树回来了', false);
+    audio.playSfx('gather');
+  }
+}
+
 // Dock & Modal Button Handlers
 btnMode.addEventListener('click', () => setMode(state.mode === 'tree' ? 'exploded' : 'tree'));
 btnPrev.addEventListener('click', () => stepCarousel(-1));
 btnNext.addEventListener('click', () => stepCarousel(1));
 btnFirework.addEventListener('click', triggerCelebrationFireworks);
+if (btnDust) btnDust.addEventListener('click', () => setDust(state.dustTarget < 0.5));
 
 btnUpload.addEventListener('click', () => {
   const focusIdx =
@@ -645,6 +674,8 @@ window.addEventListener('keydown', (e) => {
   if (e.key === ' ') {
     e.preventDefault();
     setMode(state.mode === 'tree' ? 'exploded' : 'tree');
+  } else if (e.key === 's' || e.key === 'S') {
+    setDust(state.dustTarget < 0.5);
   } else if (e.key === 'ArrowLeft') stepCarousel(-1);
   else if (e.key === 'ArrowRight') stepCarousel(1);
   else if (e.key === 'Enter' && state.mode === 'exploded') flipCurrentCenterCard();
@@ -663,6 +694,12 @@ function animate() {
   state.explodeFactor = Math.max(0, Math.min(1.06, state.explodeFactor + state.explodeVel * dt));
   const ef = Math.min(1, Math.max(0, state.explodeFactor));
 
+  // 「星尘」形态独立缓动，与照片墙炸裂互斥
+  state.dust += (state.dustTarget - state.dust) * Math.min(1, dt * 2.6);
+  if (state.dustTarget === 0 && state.dust < 0.001) state.dust = 0;
+  const dust = Math.min(1, Math.max(0, state.dust));
+  const morph = Math.max(ef, dust);
+
   parallaxX += (targetParallaxX - parallaxX) * 0.06;
   parallaxY += (targetParallaxY - parallaxY) * 0.06;
   const pTransform = 'translate3d(' + parallaxX.toFixed(1) + 'px,' + parallaxY.toFixed(1) + 'px,0)';
@@ -670,7 +707,7 @@ function animate() {
   bgAuroraEl.style.transform = pTransform;
 
   demo.update(dt);
-  treeScene.updateScene(dt, elapsed, ef);
+  treeScene.updateScene(dt, elapsed, morph);
   polaroidMgr.updatePolaroids(dt, elapsed, ef);
   stardust.render();
   treeScene.render();

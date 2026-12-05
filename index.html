@@ -27,6 +27,12 @@
   <canvas id="stardust-canvas"></canvas>
   <div class="festive-vignette"></div>
 
+  <!-- 3D 场景内的手势状态气泡：随识别结果在树上方漂浮显示 -->
+  <div class="gesture-bubble" id="gesture-bubble" aria-hidden="true">
+    <div class="gesture-bubble-emoji" id="gesture-bubble-emoji">✋</div>
+    <div class="gesture-bubble-label" id="gesture-bubble-label">五指张开</div>
+  </div>
+
   <!-- Festive Entry Screen -->
   <div class="entry-screen" id="entry-screen">
     <a
@@ -135,6 +141,7 @@
     <button class="dock-btn icon-only" id="btn-next" type="button" title="下一张照片">▶</button>
     <span class="dock-sep"></span>
     <button class="dock-btn" id="btn-firework" type="button">🎇 放烟花</button>
+    <button class="dock-btn" id="btn-dust" type="button" title="散作星尘 / 聚拢成树（快捷键 S）">✨ 星尘</button>
     <button class="dock-btn" id="btn-upload" type="button">📷 换照片</button>
     <button class="dock-btn" id="btn-sfx" type="button">🔔 音效开</button>
     <button class="dock-btn" id="btn-music" type="button">🎵 音乐</button>

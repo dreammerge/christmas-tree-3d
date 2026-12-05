@@ -4,6 +4,9 @@ export const state = {
   explodeFactor: 0,
   explodeVel: 0,
   targetExplode: 0,
+  // 「星尘」独立形态：0 = 完整的树，1 = 散成缓慢漂浮的星尘（不进照片墙）
+  dust: 0,
+  dustTarget: 0,
   carouselIndex: 0,
   currentCarousel: 0,
   carouselVel: 0,
