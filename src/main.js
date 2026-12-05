@@ -128,13 +128,20 @@ const polaroidMgr = createPolaroidManager({
 // 迪士尼式错落齐射：一发主弹 + 两到三发副弹依次升空，金彩交替
 function triggerCelebrationFireworks() {
   audio.playSfx('firework');
-  const shots = 3 + Math.floor(Math.random() * 2);
+  const shots = 4 + Math.floor(Math.random() * 2); // 4–5 发齐射，画面更饱满
+  // 每轮齐射编排一组不同花型，避免全是同一种；开场用大丽花双层球抢眼
+  const shells = ['dahlia', 'chrysanthemum', 'ring', 'palm', 'glitter', 'peony'];
   for (let i = 0; i < shots; i++) {
     setTimeout(() => {
       const x = (Math.random() - 0.5) * (i === 0 ? 8 : 13);
       const y = 4.2 + Math.random() * 4.6;
       const z = (Math.random() - 0.5) * 5 - 2;
-      treeScene.spawnFirework(x, y, z, { gold: i === 0 ? true : Math.random() < 0.45 });
+      const isGold = i > 0 && Math.random() < 0.35;
+      // 非金色弹显式指定花型，形成「双层球 + 菊花 + 光环 + 棕榈」的层次编排
+      treeScene.spawnFirework(x, y, z, {
+        gold: isGold,
+        shell: isGold ? undefined : shells[i % shells.length],
+      });
     }, i * (150 + Math.random() * 90));
   }
 }

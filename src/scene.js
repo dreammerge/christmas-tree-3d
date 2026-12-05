@@ -12,9 +12,9 @@ export const SPIRAL_TURNS = 4.6;
  * 每档只列"数量类"参数，材质/配色与档位无关，所以切档不影响观感，只影响流畅度。
  */
 export const QUALITY_PRESETS = {
-  high: { tree: 4500, ribbon: 560, fairy: 300, firefly: 32, ornament: 114, spiral: 72, snow: 680, maxFw: 14, trail: 46, burstGold: 172, burstColor: 136, pixelRatio: 2, antialias: true },
-  medium: { tree: 3200, ribbon: 420, fairy: 220, firefly: 24, ornament: 88, spiral: 56, snow: 480, maxFw: 10, trail: 34, burstGold: 130, burstColor: 104, pixelRatio: 1.5, antialias: false },
-  low: { tree: 2200, ribbon: 300, fairy: 160, firefly: 16, ornament: 64, spiral: 40, snow: 320, maxFw: 7, trail: 24, burstGold: 96, burstColor: 76, pixelRatio: 1.5, antialias: false },
+  high: { tree: 4500, ribbon: 560, fairy: 300, firefly: 32, ornament: 114, spiral: 72, snow: 680, maxFw: 12, trail: 46, burstGold: 640, burstColor: 520, pixelRatio: 2, antialias: true },
+  medium: { tree: 3200, ribbon: 420, fairy: 220, firefly: 24, ornament: 88, spiral: 56, snow: 480, maxFw: 9, trail: 34, burstGold: 420, burstColor: 340, pixelRatio: 1.5, antialias: false },
+  low: { tree: 2200, ribbon: 300, fairy: 160, firefly: 16, ornament: 64, spiral: 40, snow: 320, maxFw: 6, trail: 24, burstGold: 260, burstColor: 200, pixelRatio: 1.5, antialias: false },
 };
 
 /** 按设备能力选择默认档位；URL 参数优先。 */
@@ -956,8 +956,88 @@ export function createTreeScene(container) {
   const activeFireworks = [];
   const MAX_ACTIVE_FIREWORKS = Q.maxFw;
   const fwColor = new THREE.Color(); // 复用的临时色，避免每帧创建对象
+  // 每颗星的拖尾采样数：主星 + N 个延迟尾点，全部在 GPU 解析计算
+  const FW_TRAIL_SEG = qualityTier === 'high' ? 5 : qualityTier === 'medium' ? 4 : 3;
 
-  // 迪士尼风格烟花：升空拖尾弹 → 空中炸裂(白闪) → 金色柳枝瀑布下垂
+  // ===== 高保真烟花：GPU 解析弹道 + 真实花型 =====
+  // 参考真实烟火学：每发弹壳的星数/爆裂半径/升空高度/燃烧时长按口径联动，
+  // 逐星受空气阻力、重力与稳态风场。位置公式 p(t)=p0+v0*(1-e^-kt)/k-0.5*g*t²+0.5*w*t²
+  // 在顶点着色器解析求值，每帧只更新 uTime/uFlash 两个 uniform，
+  // 上千颗粒子也不必 CPU 逐帧回填缓冲。
+  const FW_VERT = `
+    attribute vec3 aVel;
+    attribute vec3 aColor;
+    attribute float aDelay;
+    attribute float aSeed;
+    attribute float aSize;
+    uniform float uTime;
+    uniform vec3 uOrigin;
+    uniform float uGravity;
+    uniform float uDrag;
+    uniform vec3 uWind;
+    uniform float uFlash;
+    uniform float uLife;
+    uniform float uFade;
+    uniform float uScale;
+    uniform float uHueDrift;
+    varying vec3 vColor;
+    varying float vAlpha;
+    void main() {
+      float t = uTime - aDelay;
+      if (t < 0.0) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        gl_PointSize = 0.0;
+        vColor = vec3(0.0);
+        vAlpha = 0.0;
+        return;
+      }
+      // 带线性阻力的位移积分：v(t)=v0*e^-kt，∫v = v0*(1-e^-kt)/k
+      float damp = (1.0 - exp(-uDrag * t)) / uDrag;
+      vec3 p = uOrigin + aVel * damp;
+      p.y -= 0.5 * uGravity * t * t;
+      p += uWind * (0.5 * t * t);
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_Position = projectionMatrix * mv;
+      float lifeT = clamp(uTime / uLife, 0.0, 1.0);
+      // 逐星闪烁 + 尾点渐弱，营造 glitter 质感
+      float tw = 0.78 + 0.22 * sin(uTime * (10.0 + aSeed * 6.0) + aSeed * 37.0);
+      float trailFade = 1.0 - aDelay * 2.4;
+      float sz = aSize * (1.0 - lifeT * 0.45) * tw * trailFade;
+      gl_PointSize = sz * uScale / max(0.001, -mv.z);
+      // 流光溢彩：每颗粒子按独立相位在色轮上缓慢流动
+      vec3 flow = 0.5 + 0.5 * cos(6.2831 * (uTime * uHueDrift + aSeed + vec3(0.0, 0.33, 0.67)));
+      vColor = aColor * trailFade * (0.68 + 0.32 * flow) * (1.0 - lifeT * 0.18);
+      vColor = mix(vColor, vec3(1.0), uFlash * 0.9); // 炸裂瞬间白闪
+      vAlpha = uFade * (1.0 - lifeT * lifeT);
+    }
+  `;
+  const FW_FRAG = `
+    uniform sampler2D uMap;
+    varying vec3 vColor;
+    varying float vAlpha;
+    void main() {
+      vec4 tex = texture2D(uMap, gl_PointCoord);
+      gl_FragColor = vec4(vColor, vAlpha) * tex;
+    }
+  `;
+
+  // 真实花型：参数随"弹壳口径"联动，重力/阻力/寿命/初速各成体系
+  // - peony 牡丹：干净球形星点   - chrysanthemum 菊花：球形+拖尾
+  // - willow 垂柳：金色长垂尾    - ring 环形：扁平光环
+  // - palm 棕榈：粗壮长尾        - dahlia 大丽花：双层球
+  // - glitter 碎星：密集闪烁
+  const SHELL_TYPES = {
+    peony: { gravity: 2.6, drag: 0.95, life: 2.6, spd: [6.5, 9.0], size: 0.62, hueSpread: 0.8 },
+    chrysanthemum: { gravity: 3.0, drag: 0.78, life: 3.1, spd: [6.0, 8.8], size: 0.58, hueSpread: 0.55 },
+    willow: { gravity: 4.2, drag: 0.55, life: 4.3, spd: [4.8, 7.2], size: 0.7, hueSpread: 0.1 },
+    ring: { gravity: 2.2, drag: 1.05, life: 2.5, spd: [7.5, 9.5], size: 0.6, hueSpread: 0.7 },
+    palm: { gravity: 3.4, drag: 0.5, life: 3.6, spd: [5.5, 8.0], size: 0.82, hueSpread: 0.25 },
+    dahlia: { gravity: 2.7, drag: 0.85, life: 2.9, spd: [7.0, 10.2], size: 0.6, hueSpread: 0.95 },
+    glitter: { gravity: 2.4, drag: 1.1, life: 3.2, spd: [6.0, 9.0], size: 0.5, hueSpread: 0.9 },
+  };
+  const NON_GOLD_SHELLS = ['peony', 'chrysanthemum', 'ring', 'palm', 'dahlia', 'glitter'];
+
+  // 迪士尼风格烟花：升空拖尾弹 → 空中炸裂(白闪) → 花型星雨
   function disposeFirework(fw) {
     if (fw.rocket) {
       fireworksGroup.remove(fw.rocket);
@@ -984,15 +1064,19 @@ export function createTreeScene(container) {
       disposeFirework(activeFireworks.shift());
     }
 
-    // 约 40% 为金色柳枝弹（迪士尼经典款），其余用主题色
+    // 约 40% 为金色柳枝弹（迪士尼经典款），其余随机花型 + 主题色
     const isGold = opts.gold !== undefined ? opts.gold : Math.random() < 0.4;
+    const shellName = isGold
+      ? (Math.random() < 0.7 ? 'willow' : 'palm')
+      : (opts.shell && SHELL_TYPES[opts.shell] ? opts.shell : NON_GOLD_SHELLS[Math.floor(Math.random() * NON_GOLD_SHELLS.length)]);
+    const shell = SHELL_TYPES[shellName];
     // 流光溢彩：每发烟花一个起始色相，粒子沿角度铺开成彩虹环，并在生命周期内持续轮转
     // 主题色弹从主题烟花色中提取色相，保留主题基调；金色弹锁定金黄并微幅流动
     const hsl = { h: 0, s: 0, l: 0 };
     const picked = cfg.fireworkColors[Math.floor(Math.random() * cfg.fireworkColors.length)];
     fwColor.setHex(picked).getHSL(hsl);
     const hueBase = isGold ? 0.11 : hsl.h;
-    const hueSpread = isGold ? 0.14 : 0.85;
+    const hueSpread = shell.hueSpread;
     const hueDrift = isGold ? 0.06 : 0.22 + Math.random() * 0.16;
 
     // ===== 阶段 1：升空火箭（带拖尾）=====
@@ -1053,15 +1137,15 @@ export function createTreeScene(container) {
       trailAge,
       trailHead: 0,
       isGold,
+      shellName,
+      shell,
       hueBase,
       hueSpread,
       hueDrift,
       points: null,
       geo: null,
       mat: null,
-      vel: null,
-      baseCol: null,
-      twinkle: null,
+      uniforms: null,
       age: 0,
       life: 0,
       flashAge: 0,
@@ -1079,56 +1163,119 @@ export function createTreeScene(container) {
     fw.trailMat.dispose();
     fw.trail = null;
 
-    const count = fw.isGold ? Q.burstGold : Q.burstColor;
+    const shell = fw.shell;
+    const starCount = fw.isGold ? Q.burstGold : Q.burstColor;
+    // 每颗星生成 1 主点 + FW_TRAIL_SEG 个延迟尾点，尾点沿同一弹道依次出现形成彗尾
+    const perStar = 1 + FW_TRAIL_SEG;
+    const count = starCount * perStar;
     const geo = new THREE.BufferGeometry();
-    const pos = new Float32Array(count * 3);
+    const pos = new Float32Array(count * 3); // 占位：真实位置在顶点着色器解析
     const vel = new Float32Array(count * 3);
     const col = new Float32Array(count * 3);
-    const twinkle = new Float32Array(count);
-    const hueOffset = new Float32Array(count); // 每颗粒子独立的色相偏移
-    for (let i = 0; i < count; i++) {
-      pos[i * 3] = fw.x;
-      pos[i * 3 + 1] = fw.y;
-      pos[i * 3 + 2] = fw.z;
+    const delay = new Float32Array(count);
+    const seed = new Float32Array(count);
+    const size = new Float32Array(count);
+
+    const spdMin = shell.spd[0];
+    const spdRange = shell.spd[1] - spdMin;
+    // 稳态风：每发风力固定，粒子受同一风向（真实烟火的特征）
+    const windX = (Math.random() - 0.5) * 0.9;
+    const windZ = (Math.random() - 0.5) * 0.4;
+
+    for (let s = 0; s < starCount; s++) {
       const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(2 * Math.random() - 1);
-      const spd = (fw.isGold ? 2.1 : 2.9) + Math.random() * (fw.isGold ? 3.6 : 4.8);
-      vel[i * 3] = Math.sin(phi) * Math.cos(theta) * spd;
-      // 柳枝弹纵向初速略小，扩散后更接近「伞状垂落」
-      vel[i * 3 + 1] = Math.cos(phi) * spd * (fw.isGold ? 0.78 : 1);
-      vel[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * spd;
+      let phi = Math.acos(2 * Math.random() - 1);
+      const r = Math.random();
+      const spd = spdMin + Math.sqrt(r) * spdRange; // sqrt 分布：外层星更稀疏，接近真实球壳
+      let dx, dy, dz;
+
+      if (fw.shellName === 'ring') {
+        // 环形：几乎共面，厚度很薄
+        dy = (Math.random() - 0.5) * 0.1;
+        dx = Math.cos(theta);
+        dz = Math.sin(theta);
+      } else if (fw.shellName === 'willow') {
+        // 垂柳：上半为主、初速偏小，靠重力拉出长垂尾
+        dy = Math.abs(Math.cos(phi)) * 0.9 - 0.1;
+        dx = Math.sin(phi) * Math.cos(theta);
+        dz = Math.sin(phi) * Math.sin(theta);
+      } else if (fw.shellName === 'palm') {
+        // 棕榈：少量粗壮放射星
+        dy = Math.cos(phi) * 0.75;
+        dx = Math.sin(phi) * Math.cos(theta);
+        dz = Math.sin(phi) * Math.sin(theta);
+      } else {
+        dx = Math.sin(phi) * Math.cos(theta);
+        dy = Math.cos(phi);
+        dz = Math.sin(phi) * Math.sin(theta);
+      }
+
       // 沿爆炸方位角铺开色相，形成彩虹环；金色弹只在金色附近微幅流动
       const ringHue = (theta / (Math.PI * 2)) * fw.hueSpread;
-      hueOffset[i] = (ringHue + Math.random() * 0.08 + (fw.isGold ? 0 : i % 3 === 0 ? 0.5 : 0)) % 1;
-      fwColor.setHSL((fw.hueBase + hueOffset[i]) % 1, fw.isGold ? 0.92 : 0.95, 0.7);
-      col[i * 3] = fwColor.r;
-      col[i * 3 + 1] = fwColor.g;
-      col[i * 3 + 2] = fwColor.b;
-      twinkle[i] = Math.random() * Math.PI * 2;
+      const hueOffset = (ringHue + Math.random() * 0.08 + (fw.isGold ? 0 : s % 3 === 0 ? 0.5 : 0)) % 1;
+      fwColor.setHSL((fw.hueBase + hueOffset) % 1, fw.isGold ? 0.92 : 0.95, 0.7);
+      const starSeed = Math.random();
+      // dahlia 双层：内层偏亮、速度更小
+      const layerBoost = fw.shellName === 'dahlia' && s % 2 === 0 ? 0.62 : 1;
+
+      for (let t = 0; t < perStar; t++) {
+        const i = s * perStar + t;
+        pos[i * 3] = fw.x;
+        pos[i * 3 + 1] = fw.y;
+        pos[i * 3 + 2] = fw.z;
+        // 尾点速度略衰减，配合延迟形成拖尾
+        const tailDecay = 1 - t * 0.03;
+        const v = spd * layerBoost * tailDecay;
+        vel[i * 3] = dx * v;
+        vel[i * 3 + 1] = dy * v;
+        vel[i * 3 + 2] = dz * v;
+        col[i * 3] = fwColor.r;
+        col[i * 3 + 1] = fwColor.g;
+        col[i * 3 + 2] = fwColor.b;
+        delay[i] = t * 0.035; // 每尾点延迟 35ms
+        seed[i] = starSeed;
+        size[i] = shell.size * (t === 0 ? 1 : 0.9 - t * 0.12);
+      }
     }
+
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    const mat = new THREE.PointsMaterial({
-      size: fw.isGold ? 0.42 : 0.5,
-      map: sparkleTex,
-      vertexColors: true,
+    geo.setAttribute('aVel', new THREE.BufferAttribute(vel, 3));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+    geo.setAttribute('aDelay', new THREE.BufferAttribute(delay, 1));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+
+    const uniforms = {
+      uTime: { value: 0 },
+      uOrigin: { value: new THREE.Vector3(fw.x, fw.y, fw.z) },
+      uGravity: { value: shell.gravity },
+      uDrag: { value: shell.drag },
+      uWind: { value: new THREE.Vector3(windX, 0, windZ) },
+      uFlash: { value: 1 },
+      uLife: { value: shell.life },
+      uFade: { value: 1 },
+      uScale: { value: renderer.domElement.height * 0.5 },
+      uHueDrift: { value: fw.hueDrift },
+      uMap: { value: sparkleTex },
+    };
+    const mat = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: FW_VERT,
+      fragmentShader: FW_FRAG,
       transparent: true,
-      opacity: 1,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const points = new THREE.Points(geo, mat);
+    points.frustumCulled = false; // 顶点在 GPU 里解析位移，包围球不再准确
     fireworksGroup.add(points);
     fw.points = points;
     fw.geo = geo;
     fw.mat = mat;
-    fw.vel = vel;
-    fw.baseCol = col.slice();
-    fw.twinkle = twinkle;
-    fw.hueOffset = hueOffset;
+    fw.uniforms = uniforms;
     fw.age = 0;
     fw.flashAge = 0;
-    fw.life = fw.isGold ? 3.1 : 2.25;
+    fw.life = shell.life;
   }
 
   function applyThemeToScene(themeKey) {
@@ -1329,7 +1476,8 @@ export function createTreeScene(container) {
         continue;
       }
 
-      // 炸裂阶段
+      // 炸裂阶段：位置/颜色/闪烁全在顶点着色器解析计算，这里只推进 uniform。
+      // 每发烟花每帧 5 次赋值，替代旧的逐粒子循环（数千次缓冲写入）。
       fw.age += dt;
       fw.flashAge += dt;
       if (fw.age >= fw.life) {
@@ -1337,31 +1485,10 @@ export function createTreeScene(container) {
         activeFireworks.splice(f, 1);
         continue;
       }
-      const t = fw.age / fw.life;
-      const flash = Math.max(0, 1 - fw.flashAge / 0.2); // 炸裂瞬间白闪
-      const arr = fw.geo.attributes.position.array;
-      const colArr = fw.geo.attributes.color.array;
-      const drag = Math.pow(fw.isGold ? 0.44 : 0.3, dt);
-      for (let k = 0; k < fw.vel.length; k += 3) {
-        fw.vel[k] *= drag;
-        // 重力随 lifttime 增强，形成先扩散后垂落的瀑布
-        fw.vel[k + 1] = fw.vel[k + 1] * drag - (fw.isGold ? 3.4 : 4.0) * dt * (0.4 + t);
-        fw.vel[k + 2] *= drag;
-        arr[k] += fw.vel[k] * dt;
-        arr[k + 1] += fw.vel[k + 1] * dt;
-        arr[k + 2] += fw.vel[k + 2] * dt;
-        const tw = 0.68 + 0.32 * Math.sin(elapsed * 18 + fw.twinkle[k / 3]);
-        // 流光溢彩：每颗粒子色相随时间持续轮转，亮度按正弦闪烁，炸裂瞬间叠加白闪
-        const hue = (fw.hueBase + fw.hueOffset[k / 3] + elapsed * fw.hueDrift) % 1;
-        fwColor.setHSL(hue, fw.isGold ? 0.92 : 0.96, 0.62 + 0.08 * Math.sin(elapsed * 9 + fw.twinkle[k / 3]));
-        for (let c = 0; c < 3; c++) {
-          const base = c === 0 ? fwColor.r : c === 1 ? fwColor.g : fwColor.b;
-          colArr[k + c] = base * tw + flash * (1 - base) * 0.95;
-        }
-      }
-      fw.geo.attributes.position.needsUpdate = true;
-      fw.geo.attributes.color.needsUpdate = true;
-      fw.mat.opacity = Math.max(0, 1 - t * t);
+      const u = fw.uniforms;
+      u.uTime.value = fw.age;
+      u.uFlash.value = Math.max(0, 1 - fw.flashAge / 0.22); // 炸裂瞬间白闪
+      u.uFade.value = Math.max(0, 1 - Math.pow(fw.age / fw.life, 2.2)); // 末期柔和淡出
     }
   }
 
@@ -1370,7 +1497,11 @@ export function createTreeScene(container) {
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
     // 点精灵的屏幕尺寸按画布高度缩放，resize 后必须同步 uniform
-    treeUniforms.uScale.value = renderer.domElement.height * 0.5;
+    const halfH = renderer.domElement.height * 0.5;
+    treeUniforms.uScale.value = halfH;
+    activeFireworks.forEach((fw) => {
+      if (fw.uniforms) fw.uniforms.uScale.value = halfH;
+    });
   }
 
   function render() {
