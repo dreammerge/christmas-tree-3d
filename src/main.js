@@ -417,6 +417,8 @@ let parallaxX = 0;
 let parallaxY = 0;
 let targetParallaxX = 0;
 let targetParallaxY = 0;
+let lastParallaxX = '';
+let lastParallaxY = '';
 
 function updateHoverCard(clientX, clientY) {
   const rect = treeScene.renderer.domElement.getBoundingClientRect();
@@ -631,6 +633,7 @@ btnReset.addEventListener('click', () => {
 
 if (btnEnterMagic && entryScreen) {
   btnEnterMagic.addEventListener('click', () => {
+    sceneStarted = true; // 入场页淡出后恢复 3D 渲染
     entryScreen.classList.add('hidden');
     audio.ensureAudio();
     audio.startMusicPlayback();
@@ -694,10 +697,15 @@ window.addEventListener('keydown', (e) => {
 
 // Main Spring-Physics Animation Loop (starts immediately without waiting on window.load)
 const clock = new THREE.Clock();
+// 入场页完全遮挡场景（z-index 60），进入前跳过全部重型渲染，
+// 避免首屏停留期间 4500 粒子 + 星尘 + 拍立得在后台空转耗电/掉帧。
+// demo 模式没有入场页，直接开启渲染。
+let sceneStarted = isDemoMode();
 
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
+  if (!sceneStarted) return; // 入场页期间：rAF 空转，不更新场景也不提交 WebGL
   const elapsed = clock.getElapsedTime();
 
   const force = (state.targetExplode - state.explodeFactor) * 18.0;
@@ -713,9 +721,16 @@ function animate() {
 
   parallaxX += (targetParallaxX - parallaxX) * 0.06;
   parallaxY += (targetParallaxY - parallaxY) * 0.06;
-  const pTransform = 'translate3d(' + parallaxX.toFixed(1) + 'px,' + parallaxY.toFixed(1) + 'px,0)';
-  bgWarmEl.style.transform = pTransform;
-  bgAuroraEl.style.transform = pTransform;
+  // 视差收敛后值几乎不变，脏检查避免每帧写两次 DOM 触发样式重算
+  const px = parallaxX.toFixed(1);
+  const py = parallaxY.toFixed(1);
+  if (px !== lastParallaxX || py !== lastParallaxY) {
+    const pTransform = 'translate3d(' + px + 'px,' + py + 'px,0)';
+    bgWarmEl.style.transform = pTransform;
+    bgAuroraEl.style.transform = pTransform;
+    lastParallaxX = px;
+    lastParallaxY = py;
+  }
 
   demo.update(dt);
   treeScene.updateScene(dt, elapsed, morph);

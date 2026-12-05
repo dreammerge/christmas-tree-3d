@@ -1,6 +1,6 @@
 /* Service Worker — offline app shell for the 3D Christmas tree.
    Version bump in CACHE_NAME invalidates old caches on deploy. */
-const CACHE_NAME = 'xmas-tree-v11';
+const CACHE_NAME = 'xmas-tree-v12';
 
 const APP_SHELL = [
   './',
