@@ -33,6 +33,10 @@ export function createTreeScene(container) {
   const qualityTier = detectQualityTier();
   const Q = QUALITY_PRESETS[qualityTier];
 
+  // 烟花声音钩子：由外部注入，发射/炸裂时回调，保证声画严格同步
+  let soundHooks = null;
+  function setSoundHooks(hooks) { soundHooks = hooks; }
+
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x03080e, 0.01);
 
@@ -1094,6 +1098,15 @@ export function createTreeScene(container) {
     rocket.position.set(x, startY, z);
     fireworksGroup.add(rocket);
 
+    // 估算升空耗时，供音效同步：v(t)=v0·e^(-kt)，k=-ln(0.36)
+    // 到达目标高度 t=-ln(1-s·k/v0)/k；若不可达则由失速阈值决定
+    const rocketVel0 = 21 + Math.random() * 4;
+    const decayK = -Math.log(0.36);
+    const riseRatio = ((y - startY) * decayK) / rocketVel0;
+    const flightTime = riseRatio < 0.99
+      ? -Math.log(1 - riseRatio) / decayK
+      : Math.log(rocketVel0 / 2.2) / decayK;
+
     const TRAIL_COUNT = Q.trail;
     const trailGeo = new THREE.BufferGeometry();
     const trailPos = new Float32Array(TRAIL_COUNT * 3);
@@ -1128,7 +1141,7 @@ export function createTreeScene(container) {
       y,
       z,
       rocketY: startY,
-      rocketVel: 21 + Math.random() * 4,
+      rocketVel: rocketVel0,
       rocket,
       trail,
       trailGeo,
@@ -1150,10 +1163,12 @@ export function createTreeScene(container) {
       life: 0,
       flashAge: 0,
     });
+    if (soundHooks && soundHooks.onLaunch) soundHooks.onLaunch(flightTime);
   }
 
   // ===== 阶段 2：炸裂成球 =====
   function burstFirework(fw) {
+    if (soundHooks && soundHooks.onBurst) soundHooks.onBurst();
     fw.phase = 'burst';
     fireworksGroup.remove(fw.rocket);
     fw.rocket.material.dispose();
@@ -1515,6 +1530,7 @@ export function createTreeScene(container) {
     qualityTier,
     photoGroup,
     applyThemeToScene,
+    setSoundHooks,
     spawnFirework,
     updateScene,
     resize,

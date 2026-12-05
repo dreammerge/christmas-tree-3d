@@ -116,6 +116,11 @@ const audio = createAudioEngine({
 
 const stardust = createStardustOverlay(stardustCanvas);
 const treeScene = createTreeScene(container);
+// 烟花声画同步：每发弹体升空时咻声，炸裂瞬间爆响 + 噼啪余音
+treeScene.setSoundHooks({
+  onLaunch: (flightTime) => audio.playSfx('firework-launch', flightTime),
+  onBurst: () => audio.playSfx('firework-burst'),
+});
 const polaroidMgr = createPolaroidManager({
   photoGroup: treeScene.photoGroup,
   renderer: treeScene.renderer,
@@ -127,7 +132,6 @@ const polaroidMgr = createPolaroidManager({
 
 // 迪士尼式错落齐射：一发主弹 + 两到三发副弹依次升空，金彩交替
 function triggerCelebrationFireworks() {
-  audio.playSfx('firework');
   const shots = 4 + Math.floor(Math.random() * 2); // 4–5 发齐射，画面更饱满
   // 每轮齐射编排一组不同花型，避免全是同一种；开场用大丽花双层球抢眼
   const shells = ['dahlia', 'chrysanthemum', 'ring', 'palm', 'glitter', 'peony'];
