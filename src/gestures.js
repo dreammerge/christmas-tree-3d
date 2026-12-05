@@ -51,35 +51,49 @@ async function ensureMediaPipeHands() {
 function classifyGesture(lm, prevGesture) {
   const wrist = lm[0];
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  const indexOpen = dist(lm[8], wrist) > dist(lm[6], wrist) * 1.12;
-  const middleOpen = dist(lm[12], wrist) > dist(lm[10], wrist) * 1.12;
-  const ringOpen = dist(lm[16], wrist) > dist(lm[14], wrist) * 1.12;
-  const pinkyOpen = dist(lm[20], wrist) > dist(lm[18], wrist) * 1.12;
+  const wasPeace = prevGesture === 'peace';
+  const wasPoint = prevGesture === 'point';
+
+  // 手指伸直用「指尖到手腕 / PIP 到手腕」的比值，不受手掌远近影响。
+  // 抗抖关键：单指与剪刀手唯一的区别是中指是否伸直，单一阈值会让中指在边界抖动时
+  // 在两者之间反复跳。这里用迟滞——维持当前手势时放宽阈值、进入新手势时收紧阈值。
+  const straightRatio = (tip, pip) => dist(tip, wrist) / Math.max(0.001, dist(pip, wrist));
+  const indexRatio = straightRatio(lm[8], lm[6]);
+  const middleRatio = straightRatio(lm[12], lm[10]);
+  const ringRatio = straightRatio(lm[16], lm[14]);
+  const pinkyRatio = straightRatio(lm[20], lm[18]);
+
+  const indexOpen = indexRatio > ((wasPeace || wasPoint) ? 1.08 : 1.16);
+  const middleOpen = middleRatio > (wasPeace ? 1.07 : 1.2);
+  const ringOpen = ringRatio > 1.16;
+  const pinkyOpen = pinkyRatio > 1.16;
   const thumbOpen = dist(lm[4], lm[17]) > dist(lm[2], lm[17]) * 1.08;
 
   // 🤏 捏合判定：以「指尖距离 / 掌尺寸」归一化，避免手掌远近影响
-  // - 迟滞：进入用严格阈值 0.44，已捏住时放宽到 0.62，防止抖动松手
+  // - 迟滞：进入用严格阈值 0.48，已捏住时放宽到 0.62，防止抖动松手
   // - 兼容两种习惯：其他手指伸直（OK 式）或蜷缩（抓取式）都能识别
   const palmSize = Math.max(0.001, dist(wrist, lm[9]));
   const pinchDist = dist(lm[4], lm[8]);
   const wasPinch = prevGesture === 'pinch';
   const pinchThreshold = wasPinch ? 0.62 : 0.48;
   const otherFingersOpen = middleOpen || ringOpen || pinkyOpen;
-  // 食指至少部分伸出（PIP 比 MCP 离手腕更远）：区分「捏合」与「握拳」
-  const indexPartiallyExtended = dist(lm[6], wrist) > dist(lm[5], wrist) * 1.06;
-  // 修复：起手捏合时不再强制要求其他手指伸直或指尖几乎重合。
-  // 只要拇指-食指指尖距离够近、且食指不是完全蜷缩（握拳），就识别为 pinch。
-  // 这样「抓取式」捏合（其他手指自然蜷缩）也能一次识别成功。
-  if (pinchDist < palmSize * pinchThreshold && (indexPartiallyExtended || otherFingersOpen || wasPinch)) {
+  const indexPartiallyExtended = indexRatio > 1.05;
+  // 握拳排除：四指全部蜷缩时拇指可能恰好贴着食指，此时不能判为捏合
+  const allFourCurled = indexRatio < 1.05 && middleRatio < 1.05 && ringRatio < 1.05 && pinkyRatio < 1.05;
+  if (
+    pinchDist < palmSize * pinchThreshold &&
+    !allFourCurled &&
+    (indexPartiallyExtended || otherFingersOpen || wasPinch)
+  ) {
     return 'pinch';
   }
 
+  // 单指/剪刀优先于「五指张开」：比剪刀手时拇指常张开，若先判 open 容易误触发炸裂
+  if (indexOpen && !middleOpen && !ringOpen && !pinkyOpen) return 'point';
+  if (indexOpen && middleOpen && !ringOpen && !pinkyOpen) return 'peace';
   const openCount = [thumbOpen, indexOpen, middleOpen, ringOpen, pinkyOpen].filter(Boolean).length;
   if (openCount >= 4) return 'open';
-  // ✌️ 剪刀手：食指与中指伸直，无名指与小指收拢
-  if (indexOpen && middleOpen && !ringOpen && !pinkyOpen) return 'peace';
   if (openCount <= 1 && !indexOpen) return 'fist';
-  if (indexOpen && !middleOpen && !ringOpen && !pinkyOpen) return 'point';
   return 'other';
 }
 
@@ -112,7 +126,7 @@ export function createGestureController({
 
   // 分级防抖（参考 #8）：不同动作需要连续保持的帧数不同。
   // 模式切换这类"重"动作要稳定确认，切照片/放烟花这类轻量动作走快通道。
-  const HOLD_FRAMES = { open: 6, fist: 6, peace: 3, pinch: 2 };
+  const HOLD_FRAMES = { open: 6, fist: 6, peace: 5, point: 4, pinch: 2 };
 
   // 手势推理连续失败计数：偶发单帧不打扰用户，连续失败才提示降级
   let consecutiveErrors = 0;
@@ -243,7 +257,8 @@ export function createGestureController({
       // 单指（食指）独立动作：纵向移动缩放照片，横向移动仍可拨动旋转
       const tipX = 1 - lm[8].x;
       const tipY = lm[8].y; // MediaPipe 坐标 y 向下增大：向上移动 dy<0
-      if (state.lastHandX !== null && state.lastHandY !== null) {
+      // 连续 4 帧稳定识别为单指后才执行动作，避免从剪刀手等抖动切换过来时误缩放
+      if (state.gestureHoldFrames >= HOLD_FRAMES.point && state.lastHandX !== null && state.lastHandY !== null) {
         const dy = tipY - state.lastHandY;
         if (Math.abs(dy) > 0.006) {
           zoomByHand(dy); // 向上放大 / 向下缩小
