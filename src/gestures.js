@@ -53,10 +53,10 @@ function classifyGesture(lm, prevGesture) {
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const wasPeace = prevGesture === 'peace';
   const wasPoint = prevGesture === 'point';
+  const wasPinch = prevGesture === 'pinch';
 
   // 手指伸直用「指尖到手腕 / PIP 到手腕」的比值，不受手掌远近影响。
-  // 抗抖关键：单指与剪刀手唯一的区别是中指是否伸直，单一阈值会让中指在边界抖动时
-  // 在两者之间反复跳。这里用迟滞——维持当前手势时放宽阈值、进入新手势时收紧阈值。
+  // 迟滞：维持当前手势时放宽阈值、进入新手势时收紧阈值，避免边界抖动来回跳。
   const straightRatio = (tip, pip) => dist(tip, wrist) / Math.max(0.001, dist(pip, wrist));
   const indexRatio = straightRatio(lm[8], lm[6]);
   const middleRatio = straightRatio(lm[12], lm[10]);
@@ -69,31 +69,32 @@ function classifyGesture(lm, prevGesture) {
   const pinkyOpen = pinkyRatio > 1.16;
   const thumbOpen = dist(lm[4], lm[17]) > dist(lm[2], lm[17]) * 1.08;
 
-  // 🤏 捏合判定：以「指尖距离 / 掌尺寸」归一化，避免手掌远近影响
-  // - 迟滞：进入用严格阈值 0.48，已捏住时放宽到 0.62，防止抖动松手
-  // - 兼容两种习惯：其他手指伸直（OK 式）或蜷缩（抓取式）都能识别
+  // ===== 🤏 捏合 vs ✊ 握拳：用「对指几何」本质区分 =====
+  // 关键是拇指尖相对食指的位置，而不是其他手指是否伸直：
+  // - 捏合（对指）：拇指尖贴食指尖，远离食指根部 → baseGap/tipGap 通常 > 1.6
+  // - 握拳（横搭）：拇指尖搭在食指中节，离指尖和根部差不多 → baseGap/tipGap ≈ 0.8~1.0
+  // 这个比值不受食指弯曲程度影响，能同时解决「抓取式捏合被误判成握拳」和
+  // 「握拳时拇指贴食指被误判成捏合」两个方向的错误。
   const palmSize = Math.max(0.001, dist(wrist, lm[9]));
-  const pinchDist = dist(lm[4], lm[8]);
-  const wasPinch = prevGesture === 'pinch';
-  const pinchThreshold = wasPinch ? 0.62 : 0.48;
-  const otherFingersOpen = middleOpen || ringOpen || pinkyOpen;
-  const indexPartiallyExtended = indexRatio > 1.05;
-  // 握拳排除：四指全部蜷缩时拇指可能恰好贴着食指，此时不能判为捏合
-  const allFourCurled = indexRatio < 1.05 && middleRatio < 1.05 && ringRatio < 1.05 && pinkyRatio < 1.05;
-  if (
-    pinchDist < palmSize * pinchThreshold &&
-    !allFourCurled &&
-    (indexPartiallyExtended || otherFingersOpen || wasPinch)
-  ) {
+  const tipGap = dist(lm[4], lm[8]); // 拇指尖 ↔ 食指尖
+  const baseGap = dist(lm[4], lm[5]); // 拇指尖 ↔ 食指根部(MCP)
+  const tipToBase = baseGap / Math.max(0.001, tipGap);
+  // 迟滞：进入捏合要求更严格(1.7)，维持时放宽(1.35)防抖松手
+  const pinchRatio = wasPinch ? 1.35 : 1.7;
+  if (tipGap < palmSize * (wasPinch ? 0.58 : 0.44) && tipToBase >= pinchRatio) {
     return 'pinch';
   }
+
+  // ===== ✊ 握拳 =====
+  // 四指蜷缩 + 拇指未张开（拇指贴着食指）。拇指横搭时 tipToBase 低，不会走到上面的 pinch。
+  const allFourCurled = indexRatio < 1.08 && middleRatio < 1.08 && ringRatio < 1.08 && pinkyRatio < 1.08;
+  if (allFourCurled && !thumbOpen) return 'fist';
 
   // 单指/剪刀优先于「五指张开」：比剪刀手时拇指常张开，若先判 open 容易误触发炸裂
   if (indexOpen && !middleOpen && !ringOpen && !pinkyOpen) return 'point';
   if (indexOpen && middleOpen && !ringOpen && !pinkyOpen) return 'peace';
   const openCount = [thumbOpen, indexOpen, middleOpen, ringOpen, pinkyOpen].filter(Boolean).length;
   if (openCount >= 4) return 'open';
-  if (openCount <= 1 && !indexOpen) return 'fist';
   return 'other';
 }
 
